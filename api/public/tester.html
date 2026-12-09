@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>THRIFTLY – Uji API</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; color: #1c1c1a; }
+  h1 { color: #2a4a3a; margin-bottom: 4px; }
+  h2 { margin: 28px 0 8px; font-size: 18px; }
+  #who { background: #d5e9d2; padding: 10px 14px; border-radius: 8px; font-weight: 600; }
+  button { background: #2a4a3a; color: #fff; border: 0; padding: 9px 14px; border-radius: 8px; cursor: pointer; margin: 4px 6px 4px 0; font: inherit; }
+  button.alt { background: #f4f4f2; color: #1c1c1a; border: 1px solid #ddd; }
+  button.danger { background: #a33; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid #eee; }
+  .row span { flex: 1; min-width: 240px; }
+  pre { background: #111; color: #9ef0b4; padding: 14px; border-radius: 8px; overflow: auto; max-height: 360px; font-size: 13px; }
+  .hint { color: #6c6c66; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<h1>THRIFTLY – Uji API</h1>
+<p class="hint">Pastikan <code>php artisan serve</code> sedang jalan. Kata sandi semua akun contoh: <b>password</b>.</p>
+<p id="who">Belum masuk</p>
+
+<h2>1. Masuk sebagai</h2>
+<button onclick="login('admin@thriftly.test')">Admin</button>
+<button onclick="login('dimas@thriftly.test')">Penjual (Dimas)</button>
+<button onclick="loginBuyer()">Pembeli uji</button>
+<button class="alt" onclick="refreshMe()">Cek saldo / data saya</button>
+<button class="alt" onclick="logout()">Keluar</button>
+
+<h2>2. Katalog &amp; membeli (pembeli)</h2>
+<button onclick="listProducts()">Lihat produk terbit</button>
+<button onclick="listMyOrders()">Pesanan saya</button>
+
+<h2>3. Menjual &amp; kurasi (penjual, admin)</h2>
+<button onclick="sellSample()">Jual barang contoh (penjual)</button>
+<button onclick="listPending()">Produk menunggu kurasi (admin)</button>
+
+<h2>4. Pembayaran &amp; pengiriman</h2>
+<button onclick="listPayments()">Pembayaran menunggu (admin)</button>
+<button onclick="listSales()">Pesanan masuk (penjual)</button>
+
+<h2>5. Mulai dari awal</h2>
+<button class="danger" onclick="resetDb()">Reset database (hapus semua data uji)</button>
+<span class="hint">Mengembalikan ke admin, Dimas, dan 9 produk awal. Semua token dan pesanan hilang.</span>
+
+<h2>Daftar</h2>
+<div id="list" class="hint">(klik salah satu tombol di atas)</div>
+
+<h2>Hasil terakhir dari server</h2>
+<pre id="out">(belum ada)</pre>
+
+<script>
+let token = localStorage.getItem('tf-token') || '';
+const $ = id => document.getElementById(id);
+const rp = n => 'Rp ' + Number(n).toLocaleString('id-ID');
+
+async function api(method, path, body, quiet) {
+  const headers = { Accept: 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch('/api' + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!quiet) $('out').textContent = method + ' /api' + path + '  →  ' + res.status + '\n\n' + JSON.stringify(data, null, 2);
+  return { ok: res.ok, data };
+}
+
+function setUser(u) {
+  $('who').textContent = 'Masuk sebagai: ' + u.name + ' (' + u.email + ') • peran: ' + u.role + ' • saldo: ' + rp(u.balance);
+}
+
+function clearSession(message) {
+  token = '';
+  localStorage.removeItem('tf-token');
+  $('who').textContent = 'Belum masuk';
+  $('list').textContent = message;
+}
+
+async function login(email) {
+  const r = await api('POST', '/login', { email, password: 'password' });
+  if (r.ok) { token = r.data.token; localStorage.setItem('tf-token', token); setUser(r.data.user); }
+  return r;
+}
+
+async function loginBuyer() {
+  let r = await login('pembeli@thriftly.test');
+  if (!r.ok) { // belum ada: daftar otomatis
+    r = await api('POST', '/register', { name: 'Pembeli Uji', email: 'pembeli@thriftly.test', password: 'password' });
+    if (r.ok) { token = r.data.token; localStorage.setItem('tf-token', token); setUser(r.data.user); }
+  }
+}
+
+async function refreshMe() {
+  const r = await api('GET', '/me');
+  if (r.ok) setUser(r.data);
+}
+
+async function logout() {
+  if (token) await api('POST', '/logout', null, true); // hapus token di server
+  clearSession('(klik salah satu tombol di atas)');
+  $('out').textContent = 'Berhasil keluar. Token dihapus.';
+}
+
+async function resetDb() {
+  if (!confirm('Hapus semua data uji dan kembalikan ke data awal?')) return;
+  await api('POST', '/dev/reset');
+  clearSession('(database sudah direset, silakan masuk lagi)');
+}
+
+// Menampilkan daftar + tombol aksi per baris
+async function list(path, text, actions, quiet) {
+  const r = await api('GET', path, null, quiet);
+  const box = $('list');
+  box.innerHTML = '';
+  if (!r.ok) { box.textContent = 'Gagal (lihat hasil di bawah). Sudah masuk dengan akun yang tepat?'; return; }
+  const items = r.data.data || r.data;
+  if (!items.length) { box.textContent = '(kosong)'; return; }
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const span = document.createElement('span');
+    span.textContent = text(it);
+    row.append(span);
+    actions.forEach(a => {
+      const b = document.createElement('button');
+      b.textContent = a.label;
+      b.onclick = async () => { await a.run(it); await list(path, text, actions, true); };
+      row.append(b);
+    });
+    box.append(row);
+  });
+}
+
+const listProducts = () => list('/products',
+  p => '#' + p.id + ' ' + p.name + ' — ' + rp(p.price) + ' (ukuran ' + p.size + ', kondisi ' + p.cond + ')',
+  [
+    { label: 'Beli (QRIS)', run: p => api('POST', '/orders', { product_id: p.id, method: 'qris' }) },
+    { label: 'Beli (Transfer)', run: p => api('POST', '/orders', { product_id: p.id, method: 'transfer' }) },
+  ]);
+
+const listMyOrders = () => list('/orders',
+  o => 'Pesanan #' + o.id + ' — ' + o.product.name + ' — ' + o.status + ' — ' + rp(o.total),
+  [{ label: 'Barang diterima', run: o => api('PATCH', '/orders/' + o.id + '/received') }]);
+
+const listSales = () => list('/sales',
+  o => 'Pesanan #' + o.id + ' — ' + o.product.name + ' — ' + o.status + ' — dari ' + o.buyer.name,
+  [{ label: 'Kirim', run: o => api('PATCH', '/orders/' + o.id + '/ship') }]);
+
+const listPending = () => list('/admin/products',
+  p => '#' + p.id + ' ' + p.name + ' — ' + rp(p.price) + ' — penjual: ' + p.seller.name,
+  [{ label: 'Terbitkan', run: p => api('PATCH', '/admin/products/' + p.id + '/publish') }]);
+
+const listPayments = () => list('/admin/payments',
+  y => 'Pembayaran #' + y.id + ' — pesanan #' + y.order_id + ' — ' + y.method + ' — ' + y.order.product.name,
+  [
+    { label: 'Konfirmasi', run: y => api('PATCH', '/admin/payments/' + y.id + '/confirm') },
+    { label: 'Tolak', run: y => api('PATCH', '/admin/payments/' + y.id + '/reject') },
+  ]);
+
+function sellSample() {
+  return api('POST', '/products', {
+    name: 'Jaket Uji ' + (Date.now() % 1000), brand: 'Uji Brand', city: 'Bandung',
+    price: 100000, size: 'M', cond: 9, category: 'Jaket',
+  });
+}
+
+refreshMe();
+</script>
+</body>
+</html>
